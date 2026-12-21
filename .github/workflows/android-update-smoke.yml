@@ -44,6 +44,9 @@ jobs:
             adb shell uiautomator dump /sdcard/ui2.xml >/dev/null 2>&1
             adb pull /sdcard/ui2.xml ui2.xml >/dev/null 2>&1
             adb exec-out screencap -p > 04-installer.png
+            adb logcat -d > logcat.txt
+            adb shell ls -l /sdcard/Android/data/dev.pages.naseejflow.app/files/Download/ > dl-list.txt 2>&1
+            adb shell pm list packages | grep naseej > pkgs.txt 2>&1
             B2=$(for label in 'تثبيت' 'Install' 'تحديث'; do grep -o "text=\"$label\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" ui2.xml | head -1 | sed -E 's/.*\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]/\1 \2 \3 \4/' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}'; done | head -1); echo "install bounds: $B2"; if [ -n "$B2" ]; then adb shell input tap $B2; fi
             sleep 30
             adb exec-out screencap -p > 05-after-install.png
