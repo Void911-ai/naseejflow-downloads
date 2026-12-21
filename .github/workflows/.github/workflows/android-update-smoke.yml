@@ -1,0 +1,73 @@
+name: android-update-smoke
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch the two public APKs
+        run: |
+          set -e
+          curl -sSL -o /tmp/a12.apk https://raw.githubusercontent.com/Void911-ai/naseejflow-downloads/main/NaseejFlow-1.2.0-android.apk
+          curl -sSL -o /tmp/a13.apk https://raw.githubusercontent.com/Void911-ai/naseejflow-downloads/main/NaseejFlow-1.3.0-android.apk
+          ls -l /tmp/a12.apk /tmp/a13.apk
+          sha256sum /tmp/a12.apk /tmp/a13.apk
+      - name: Emulator test of the in-app update
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          script: |
+            set -x
+            adb install -r /tmp/a12.apk
+            adb shell appops set dev.pages.naseejflow.app REQUEST_INSTALL_PACKAGES allow
+            adb shell settings put global verifier_verify_adb_installs 0
+            adb shell dumpsys package dev.pages.naseejflow.app | grep -E "versionName|versionCode"
+            adb shell am start -n dev.pages.naseejflow.app/.MainActivity
+            sleep 25
+            adb exec-out screencap -p > 01-before.png
+            for i in $(seq 1 12); do
+              adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+              adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1
+              if grep -q "تحديث جديد" ui.xml; then echo "dialog seen"; break; fi
+              sleep 5
+            done
+            adb exec-out screencap -p > 02-dialog.png
+            cp ui.xml 02-ui.xml || true
+            BOUNDS=$(grep -o 'text="[^"]*نزّل التحديث[^"]*"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' ui.xml | head -1 | sed -E 's/.*\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]/\1 \2 \3 \4/' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}')
+            echo "button bounds: $BOUNDS"
+            if [ -n "$BOUNDS" ]; then adb shell input tap $BOUNDS; fi
+            sleep 50
+            adb exec-out screencap -p > 03-downloading.png
+            adb shell uiautomator dump /sdcard/ui2.xml >/dev/null 2>&1
+            adb pull /sdcard/ui2.xml ui2.xml >/dev/null 2>&1
+            adb exec-out screencap -p > 04-installer.png
+            B2=$(for label in 'تثبيت' 'Install' 'تحديث'; do grep -o "text=\"$label\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" ui2.xml | head -1 | sed -E 's/.*\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]/\1 \2 \3 \4/' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}'; done | head -1)
+            echo "install bounds: $B2"
+            if [ -n "$B2" ]; then adb shell input tap $B2; fi
+            sleep 30
+            adb exec-out screencap -p > 05-after-install.png
+            adb shell uiautomator dump /sdcard/ui3.xml >/dev/null 2>&1
+            adb pull /sdcard/ui3.xml ui3.xml >/dev/null 2>&1
+            adb shell dumpsys package dev.pages.naseejflow.app | grep -E "versionName|versionCode" | tee version-after.txt
+            grep -q "versionName=1.3.0" version-after.txt && echo "UPDATE OK" || echo "UPDATE NOT APPLIED"
+      - name: Publish screenshots to the artifacts branch
+        if: always()
+        run: |
+          set -e
+          git config user.name naseejflow-ci
+          git config user.email ci@users.noreply.github.com
+          git checkout -B android-artifacts
+          rm -f *.yml
+          git add -A
+          git commit -m "android update smoke $(date -u +%Y%m%dT%H%M%SZ)" || true
+          git push -f origin android-artifacts
